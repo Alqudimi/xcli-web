@@ -1,0 +1,10 @@
+{
+  "name": "xcli-engine",
+  "version": "1.0.0",
+  "private": true,
+  "description": "XCli extraction engine — X (Twitter) post extraction service with anti-ban safety systems, job queue, REST + WebSocket API.",
+  "scripts": {
+    "dev": "DATABASE_URL=file:/home/z/my-project/db/custom.db bun --hot src/index.ts",
+    "start": "DATABASE_URL=file:/home/z/my-project/db/custom.db bun src/index.ts"
+  }
+}

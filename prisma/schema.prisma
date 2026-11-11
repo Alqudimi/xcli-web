@@ -1,0 +1,189 @@
+// XClipper — Database schema
+// SQLite via Prisma. Owned exclusively by the XCli engine service.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────── X account pool ───────────────────────────
+
+model XAccount {
+  id             String    @id @default(cuid())
+  username       String    @unique
+  displayName    String?
+  /// Built-in simulated account used by demo mode (never hits the real API).
+  isDemo         Boolean   @default(false)
+  /// AES-256-GCM encrypted cookie values — never stored in plain text.
+  authTokenEnc   String
+  ct0Enc         String?
+  /// Browser fingerprint pinned to this account for consistency.
+  userAgent      String
+  /// active | cooldown | disabled | banned | locked | invalid
+  status         String    @default("active")
+  healthScore    Int       @default(100)
+  totalRequests  Int       @default(0)
+  failedRequests Int       @default(0)
+  consecFailures Int       @default(0)
+  requestsToday  Int       @default(0)
+  /// Date the daily-quota counter belongs to (resets on rollover).
+  quotaDate      DateTime?
+  requestsHour   Int       @default(0)
+  /// Start of the hour bucket the hourly counter belongs to.
+  hourBucket     DateTime?
+  lastUsedAt     DateTime?
+  lastError      String?
+  cooldownUntil  DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  rateLimits RateLimit[]
+  logs       EngineLog[]
+
+  @@index([status])
+}
+
+/// Per-account, per-endpoint rate-limit state mirrored from X response headers.
+model RateLimit {
+  id        String    @id @default(cuid())
+  accountId String
+  /// GraphQL operation name, e.g. "SearchTimeline".
+  endpoint  String
+  limit     Int       @default(0)
+  remaining Int       @default(0)
+  resetAt   DateTime?
+  updatedAt DateTime  @updatedAt
+  account   XAccount  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, endpoint])
+}
+
+// ─────────────────────────── Extraction jobs ──────────────────────────
+
+model ExtractionJob {
+  id          String    @id @default(cuid())
+  /// search | user_timeline | tweet_detail | user_info
+  type        String
+  /// JSON-encoded, zod-validated parameters for the job type.
+  paramsJson  String
+  /// queued | running | paused | completed | failed | cancelled
+  status      String    @default("queued")
+  /// 1 = highest priority.
+  priority    Int       @default(5)
+  /// real | demo — the source that processed the job.
+  source      String    @default("real")
+  targetCount Int       @default(100)
+  foundCount  Int       @default(0)
+  newCount    Int       @default(0)
+  pagesDone   Int       @default(0)
+  /// Pagination cursor, saved so paused jobs can resume where they stopped.
+  cursor      String?
+  /// Optional structured result (user profile, focal post summary).
+  resultJson  String?
+  error       String?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  records ExtractionRecord[]
+  logs    EngineLog[]
+
+  @@index([status, priority, createdAt])
+}
+
+/// Membership of a post in a job's result set (posts are globally deduplicated).
+model ExtractionRecord {
+  id        String        @id @default(cuid())
+  jobId     String
+  postId    String
+  orderIdx  Int           @default(0)
+  createdAt DateTime      @default(now())
+  job       ExtractionJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  post      Post          @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, postId])
+}
+
+// ─────────────────────────── Extracted posts ──────────────────────────
+
+model Post {
+  /// Tweet id — primary key, globally deduplicated via upsert.
+  id              String   @id
+  /// real | demo
+  source          String   @default("real")
+  authorHandle    String
+  authorName      String
+  authorVerified  Boolean  @default(false)
+  authorFollowers Int      @default(0)
+  text            String
+  lang            String?
+  likeCount       Int      @default(0)
+  retweetCount    Int      @default(0)
+  replyCount      Int      @default(0)
+  quoteCount      Int      @default(0)
+  viewCount       Int?
+  postedAt        DateTime?
+  isRetweet       Boolean  @default(false)
+  isReply         Boolean  @default(false)
+  isQuote         Boolean  @default(false)
+  replyToHandle   String?
+  quotedAuthor    String?
+  quotedText      String?
+  conversationId  String?
+  mediaCount      Int      @default(0)
+  /// JSON array of media URLs.
+  mediaUrls       String?
+  url             String
+  /// Raw GraphQL payload for deep inspection (optional).
+  rawJson         String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  records ExtractionRecord[]
+
+  @@index([postedAt])
+  @@index([authorHandle])
+  @@index([source])
+}
+
+// ─────────────────────────── Logs & settings ──────────────────────────
+
+model EngineLog {
+  id        String         @id @default(cuid())
+  /// info | success | warn | error
+  level     String         @default("info")
+  /// engine | safety | queue | account | api | job
+  category  String         @default("engine")
+  message   String
+  metaJson  String?
+  accountId String?
+  jobId     String?
+  createdAt DateTime       @default(now())
+  account   XAccount?      @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  job       ExtractionJob? @relation(fields: [jobId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([jobId, createdAt])
+}
+
+/// Simple key-value store for engine settings (validated JSON documents).
+model AppSetting {
+  key       String   @id
+  valueJson String
+  updatedAt DateTime @updatedAt
+}
+
+/// One row per day — powers the usage charts and global daily quota.
+model DailyUsage {
+  /// ISO date, e.g. "2026-11-09".
+  date        String   @id
+  requests    Int      @default(0)
+  postsFound  Int      @default(0)
+  accountsUsed Int     @default(0)
+  updatedAt   DateTime @updatedAt
+}
